@@ -39,7 +39,24 @@ class BayerConv2d(nn.Module):
         height, width = x.shape[-2:]
         r = self.radius
         # Round up on the bottom and right so all phase grids have the same size.
-        padded = F.pad(x, (r, r + width % 2, r, r + height % 2))
+        right, bottom = r + width % 2, r + height % 2
+        # REFLECT_101 preserves CFA parity on axes of length >= 2.
+        if right < width and bottom < height:
+            padded = F.pad(x, (r, right, r, bottom), mode="reflect")
+        else:
+            # PyTorch reflect padding requires padding < input size.
+            # Use repeated reflection for small inputs, as in OpenCV.
+            def reflect101_indices(n, after):
+                i = torch.arange(-r, n + after, device=x.device)
+                if n == 1:
+                    return torch.zeros_like(i)
+                period = 2 * (n - 1)
+                t = i.remainder(period)
+                return torch.minimum(t, period - t)
+
+            rows = reflect101_indices(height, bottom)
+            cols = reflect101_indices(width, right)
+            padded = x.index_select(-2, rows).index_select(-1, cols)
         outputs = [
             self.kernels[kernel](padded[..., phase // 2 :, phase % 2 :])
             for phase, kernel in enumerate(phases)
